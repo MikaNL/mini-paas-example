@@ -1,0 +1,50 @@
+# Builds the Dockerfile on GitHub and deploys the image to mini-PaaS (mini-paas-example).
+# Needs the repository secret MINIPAAS_DEPLOY_TOKEN: the deploy token from the panel.
+name: Deploy to mini-PaaS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: minipaas-mini-paas-example
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: ghcr.io/mikanl/mini-paas-example
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # The panel pulls the image with this job's own token while the job waits, then deploys it.
+      - name: Deploy
+        env:
+          DEPLOY_TOKEN: ${{ secrets.MINIPAAS_DEPLOY_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          jq -n --arg image "$IMAGE@$DIGEST" --arg commit "$GITHUB_SHA" --arg message "$MESSAGE" \
+            --arg user "$GITHUB_ACTOR" --arg token "$REGISTRY_TOKEN" \
+            '{image: $image, commit: $commit, message: $message, registryUser: $user, registryToken: $token}' |
+          curl --fail-with-body --silent --show-error --max-time 1200 \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" -H 'Content-Type: application/json' \
+            --data @- https://panel.bontes.net/api/hooks/1d2ddb6d-168f-4ec1-a730-eaeb0c92f3e4/image
